@@ -1,5 +1,6 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 
 class Settings(BaseSettings):
@@ -33,16 +34,41 @@ class Settings(BaseSettings):
 
     env: str = "dev"
 
+    # Derived
+    db_ssl_required: bool = False
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     def normalized_database_url(self) -> str:
-        """Normalize Neon/Render URLs to SQLAlchemy asyncpg format."""
+        """Normalize Neon/Render URLs to SQLAlchemy asyncpg format.
+
+        Neon often provides ...?sslmode=require&channel_binding=require.
+        asyncpg does not accept sslmode/channel_binding as connect kwargs.
+        We strip them from URL and set db_ssl_required for engine.connect_args.
+        """
         url = self.database_url
         if url.startswith("postgres://"):
             url = "postgresql://" + url[len("postgres://"):]
         if url.startswith("postgresql://"):
             url = "postgresql+asyncpg://" + url[len("postgresql://"):]
-        return url
+
+        parts = urlsplit(url)
+        q = dict(parse_qsl(parts.query, keep_blank_values=True))
+
+        sslmode = (q.pop("sslmode", None) or "").lower()
+        q.pop("channel_binding", None)  # not supported by asyncpg connect()
+        q.pop("ssl", None)  # handled via connect_args for asyncpg
+
+        if sslmode in ("disable", "false", "0"):
+            self.db_ssl_required = False
+        elif sslmode:
+            self.db_ssl_required = True
+        else:
+            # default: enable ssl for Neon hosts
+            host = (parts.hostname or "").lower()
+            self.db_ssl_required = host.endswith(".neon.tech")
+
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(q), parts.fragment))
 
 
 settings = Settings()
