@@ -1,4 +1,4 @@
-﻿DuChess deploy (Render + Neon, simplified, no background clock ticker)
+DuChess deploy (Render + Neon, simplified, no background clock ticker)
 
 IMPORTANT
 - Telegram Mini App needs HTTPS. Render gives HTTPS on *.onrender.com.

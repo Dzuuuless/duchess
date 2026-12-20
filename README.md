@@ -1,4 +1,4 @@
-﻿# DuChess
+# DuChess
 
 Telegram chess bot with a Mini App (WebApp) UI.
 

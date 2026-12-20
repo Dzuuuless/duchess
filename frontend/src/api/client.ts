@@ -1,4 +1,4 @@
-﻿export const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
+export const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 
 export function getInitData(): string {
   // Telegram WebApp provides initData

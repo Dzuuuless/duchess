@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 import json
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 from app.ws.manager import ws_manager

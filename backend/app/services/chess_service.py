@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 import chess
 from dataclasses import dataclass
 from typing import Optional

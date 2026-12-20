@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 from pydantic import BaseModel, Field
 from typing import Optional, Literal, List
 from datetime import datetime
