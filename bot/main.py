@@ -102,8 +102,8 @@ async def cmd_start(message: Message, command: CommandObject, bot: Bot):
 
         await session.commit()
         text = t(lang,
-                 "♟️ <b>DuChess</b>\n\nИграйте в шахматы прямо в Telegram: с другом, в матчмейкинге или против AI.\n\nНажмите кнопку ниже, чтобы открыть Mini App.",
-                 "♟️ <b>DuChess</b>\n\nPlay chess right in Telegram: with a friend, via matchmaking, or against AI.\n\nPress the button below to open the Mini App.")
+                 "♟️ DuChess\n\nИграйте в шахматы прямо в Telegram: с другом, в матчмейкинге или против AI.\n\nНажмите кнопку ниже, чтобы открыть Mini App.",
+                 "♟️ DuChess\n\nPlay chess right in Telegram: with a friend, via matchmaking, or against AI.\n\nPress the button below to open the Mini App.")
         await message.answer(text, reply_markup=webapp_kb(lang, settings.webapp_url))
 
 
@@ -293,8 +293,8 @@ async def cmd_stats(message: Message):
         lang = user.language
         await session.commit()
     text = t(lang,
-             f"📊 <b>Ваша статистика</b>\nКлассика: {user.rating_classic} ({user.games_classic} игр)\nРапид: {user.rating_rapid} ({user.games_rapid} игр)\nБлиц: {user.rating_blitz} ({user.games_blitz} игр)",
-             f"📊 <b>Your stats</b>\nClassic: {user.rating_classic} ({user.games_classic} games)\nRapid: {user.rating_rapid} ({user.games_rapid} games)\nBlitz: {user.rating_blitz} ({user.games_blitz} games)")
+             f"📊 Ваша статистика\nКлассика: {user.rating_classic} ({user.games_classic} игр)\nРапид: {user.rating_rapid} ({user.games_rapid} игр)\nБлиц: {user.rating_blitz} ({user.games_blitz} игр)",
+             f"📊 Your stats\nClassic: {user.rating_classic} ({user.games_classic} games)\nRapid: {user.rating_rapid} ({user.games_rapid} games)\nBlitz: {user.rating_blitz} ({user.games_blitz} games)")
     await message.answer(text, reply_markup=webapp_kb(lang, settings.webapp_url))
 
 
@@ -318,8 +318,8 @@ async def cmd_rating(message: Message):
         return "\n".join(lines) if lines else "-"
 
     text = t(lang,
-             f"🏆 <b>Рейтинг — Классика</b>\n{fmt(top_c,'rating_classic')}\n\n⚡ <b>Рейтинг — Блиц</b>\n{fmt(top_b,'rating_blitz')}",
-             f"🏆 <b>Rating — Classic</b>\n{fmt(top_c,'rating_classic')}\n\n⚡ <b>Rating — Blitz</b>\n{fmt(top_b,'rating_blitz')}")
+             f"🏆 Рейтинг — Классика\n{fmt(top_c,'rating_classic')}\n\n⚡ Рейтинг — Блиц\n{fmt(top_b,'rating_blitz')}",
+             f"🏆 Rating — Classic\n{fmt(top_c,'rating_classic')}\n\n⚡ Rating — Blitz\n{fmt(top_b,'rating_blitz')}")
     await message.answer(text, reply_markup=webapp_kb(lang, settings.webapp_url))
 
 
