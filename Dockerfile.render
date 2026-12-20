@@ -1,0 +1,43 @@
+﻿# ---------- Frontend build ----------
+FROM node:20-alpine AS frontend-build
+WORKDIR /app/frontend
+COPY frontend/package*.json ./
+RUN npm install
+COPY frontend/ ./
+ARG VITE_BOT_USERNAME=DuuChess_bot
+ENV VITE_BOT_USERNAME=${VITE_BOT_USERNAME}
+ENV VITE_API_BASE=
+RUN npm run build
+
+# ---------- Runtime ----------
+FROM python:3.11-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+# Stockfish for AI mode
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    stockfish \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install backend + bot dependencies
+COPY backend/requirements.txt /app/backend/requirements.txt
+COPY bot/requirements.txt /app/bot/requirements.txt
+RUN pip install --no-cache-dir -r /app/backend/requirements.txt -r /app/bot/requirements.txt
+
+# Copy code
+COPY backend /app/backend
+COPY bot /app/bot
+COPY --from=frontend-build /app/frontend/dist /app/frontend/dist
+COPY start-render.sh /app/start-render.sh
+RUN sed -i 's/\r$//' /app/start-render.sh && chmod +x /app/start-render.sh
+
+# Default envs (override in Render dashboard)
+ENV STOCKFISH_PATH=/usr/games/stockfish
+ENV FRONTEND_DIST=/app/frontend/dist
+WORKDIR /app/backend
+
+# Render provides PORT
+EXPOSE 8000
+CMD ["/app/start-render.sh"]

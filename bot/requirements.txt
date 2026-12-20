@@ -1,0 +1,7 @@
+﻿aiogram==3.17.0
+SQLAlchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+pydantic-settings==2.7.1
+python-chess==1.999
+httpx==0.28.1
+python-dotenv==1.0.1
