@@ -9,7 +9,7 @@ from aiogram.filters import CommandStart, Command, CommandObject
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 # Reuse backend models by path import when running in monorepo container
@@ -17,6 +17,7 @@ import sys
 sys.path.append('/app/backend')
 
 from app.core.config import settings  # type: ignore
+from app.core.db import SessionLocal  # type: ignore
 from app.models.models import User, Game  # type: ignore
 from app.services.chess_service import START_FEN  # type: ignore
 from app.services.game_service import utcnow  # type: ignore
@@ -25,9 +26,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("duchess-bot")
 
 router = Router()
-
-engine = create_async_engine(settings.database_url, echo=False, pool_pre_ping=True)
-SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
 
 def t(lang: str, ru: str, en: str) -> str:

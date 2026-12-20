@@ -1,9 +1,25 @@
 export const API_BASE = (import.meta as any).env?.VITE_API_BASE || '';
 
 export function getInitData(): string {
-  // Telegram WebApp provides initData
+  // Telegram WebApp provides initData (preferred)
   const tg = (window as any).Telegram?.WebApp;
-  return tg?.initData || '';
+  if (tg?.initData) return tg.initData;
+
+  // Fallbacks for some Telegram clients / debug cases
+  try {
+    const hash = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(hash);
+    const fromHash = hashParams.get('tgWebAppData');
+    if (fromHash) return fromHash;
+  } catch {}
+
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const fromQuery = q.get('tgWebAppData');
+    if (fromQuery) return fromQuery;
+  } catch {}
+
+  return '';
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
