@@ -43,7 +43,7 @@ function statusText(game: Game, lang: Lang, myColor: 'white' | 'black' | null): 
       aborted: d.aborted,
     };
     const reason = reasonMap[game.finish_reason] || (game.finish_reason || '');
-    let result = d.drawResult;
+    let result: string = d.drawResult;
     if (game.result === 'white') result = d.whiteWins;
     if (game.result === 'black') result = d.blackWins;
     return `${d.gameOver}: ${result}${reason ? ` (${reason})` : ''}`;
