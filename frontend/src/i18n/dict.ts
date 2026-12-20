@@ -64,6 +64,7 @@ export const dict = {
     ai: 'AI',
     pvp: 'PvP',
     promo: 'Превращение',
+    makingMove: 'Делаем ход',
   },
   en: {
     appTitle: 'DuChess',
@@ -128,6 +129,7 @@ export const dict = {
     ai: 'AI',
     pvp: 'PvP',
     promo: 'Promotion',
+    makingMove: 'Making move',
   }
 } as const;
 

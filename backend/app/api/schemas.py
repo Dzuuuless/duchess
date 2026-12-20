@@ -57,6 +57,7 @@ class GameOut(BaseModel):
     finished_at: Optional[datetime]
     legal_moves: Optional[List[str]] = None
     your_color: Optional[str] = None
+    last_move_uci: Optional[str] = None
 
 
 class MoveIn(BaseModel):

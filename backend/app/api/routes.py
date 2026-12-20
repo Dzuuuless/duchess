@@ -4,11 +4,11 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy import select, or_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.db import get_db
+from app.core.db import get_db, SessionLocal
 from app.core.telegram_auth import get_telegram_user
 from app.core.config import settings
 from app.models import User, Game, Move, MatchmakingQueue
@@ -24,7 +24,12 @@ from app.ws.manager import ws_manager
 router = APIRouter()
 
 
-async def broadcast_game(game: Game):
+async def get_last_move_uci(db: AsyncSession, game_id: uuid.UUID) -> str | None:
+    row = (await db.execute(select(Move.uci).where(Move.game_id == game_id).order_by(desc(Move.ply)).limit(1))).scalar_one_or_none()
+    return row
+
+
+async def broadcast_game(game: Game, last_move_uci: str | None = None):
     await ws_manager.broadcast(str(game.id), {
         "type": "game_update",
         "game": {
@@ -41,6 +46,8 @@ async def broadcast_game(game: Game):
             "draw_offer_by": game.draw_offer_by,
             "white_id": game.white_id,
             "black_id": game.black_id,
+            "mode": game.mode,
+            "last_move_uci": last_move_uci,
         }
     })
 
@@ -53,7 +60,11 @@ def tc_params(tc: str) -> tuple[int, int]:
     return settings.tc_blitz_initial, settings.tc_blitz_increment
 
 
-def game_to_out(game: Game, viewer_id: Optional[int] = None) -> GameOut:
+def is_ai_game(game: Game) -> bool:
+    return game.mode == "ai"
+
+
+def game_to_out(game: Game, viewer_id: Optional[int] = None, last_move_uci: Optional[str] = None) -> GameOut:
     board = board_from_fen(game.fen)
     legal = legal_moves_uci(board) if game.status == "active" else []
     return GameOut(
@@ -79,6 +90,7 @@ def game_to_out(game: Game, viewer_id: Optional[int] = None) -> GameOut:
         finished_at=game.finished_at,
         legal_moves=legal,
         your_color=get_user_color(game, viewer_id) if viewer_id else None,
+        last_move_uci=last_move_uci,
     )
 
 
@@ -131,10 +143,10 @@ async def active_games(tg: dict = Depends(get_telegram_user), db: AsyncSession =
         ).order_by(desc(Game.created_at))
     )
     games = res.scalars().all()
-    # apply clock for blitz games that might have flagged while away
+    # apply clock for timed games that might have flagged while away (AI games are untimed)
     changed = False
     for g in games:
-        if g.status == "active":
+        if g.status == "active" and not is_ai_game(g):
             flagged, result, reason = await apply_elapsed_time(g)
             if flagged and result and reason:
                 await finish_game(db, g, result, reason)
@@ -207,7 +219,7 @@ async def create_game(payload: CreateGameIn, tg: dict = Depends(get_telegram_use
         turn="white",
         white_time_ms=initial_ms,
         black_time_ms=initial_ms,
-        last_move_at=utcnow() if status == "active" else None,
+        last_move_at=(None if (status == "active" and mode == "ai") else (utcnow() if status == "active" else None)),
     )
     db.add(game)
     await db.flush()
@@ -236,7 +248,8 @@ async def join_game(game_id: uuid.UUID, tg: dict = Depends(get_telegram_user), d
 
     uid = user.telegram_id
     if game.white_id == uid or game.black_id == uid:
-        return game_to_out(game, uid)
+        last_uci = await get_last_move_uci(db, game.id)
+    return game_to_out(game, uid, last_uci)
     if game.white_id and game.black_id:
         raise HTTPException(status_code=400, detail="Game already has two players")
 
@@ -263,8 +276,8 @@ async def get_game(game_id: uuid.UUID, tg: dict = Depends(get_telegram_user), db
     game = res.scalar_one_or_none()
     if not game:
         raise HTTPException(status_code=404, detail="Game not found")
-    # Tick clock for flag detection on read (important for blitz)
-    if game.status == "active":
+    # Tick clock for flag detection on read (important for blitz). AI games are untimed.
+    if game.status == "active" and not is_ai_game(game):
         flagged, result, reason = await apply_elapsed_time(game)
         if flagged and result and reason:
             await finish_game(db, game, result, reason)
@@ -298,7 +311,7 @@ async def _apply_move(db: AsyncSession, game: Game, uci: str) -> Move:
     san_list = [m.san for m in existing] + [mr.san]
     game.pgn = _sans_to_pgn(san_list)
     game.turn = mr.turn
-    game.last_move_at = utcnow()
+    game.last_move_at = None if is_ai_game(game) else utcnow()
     game.draw_offer_by = None  # any move cancels draw offer
 
     db.add(move_row)
@@ -333,11 +346,7 @@ async def _make_ai_move_if_needed(db: AsyncSession, game: Game) -> None:
     if ai_color != game.turn:
         return
 
-    # Check flag before AI moves
-    flagged, result, reason = await apply_elapsed_time(game)
-    if flagged and result and reason:
-        await finish_game(db, game, result, reason)
-        return
+    # AI games are untimed (no flag).
 
     uci = choose_ai_move(game.fen, game.ai_level)
     try:
@@ -351,8 +360,21 @@ async def _make_ai_move_if_needed(db: AsyncSession, game: Game) -> None:
         await _apply_move(db, game, random.choice(legal))
 
 
+async def _make_ai_move_background(game_id: uuid.UUID):
+    async with SessionLocal() as db:
+        res = await db.execute(select(Game).where(Game.id == game_id))
+        game = res.scalar_one_or_none()
+        if not game or game.status != "active" or not is_ai_game(game):
+            return
+        await _make_ai_move_if_needed(db, game)
+        await db.commit()
+        await db.refresh(game)
+        last_uci = await get_last_move_uci(db, game.id)
+        await broadcast_game(game, last_uci)
+
+
 @router.post("/games/{game_id}/move", response_model=MoveOut)
-async def make_move(game_id: uuid.UUID, payload: MoveIn, tg: dict = Depends(get_telegram_user), db: AsyncSession = Depends(get_db)):
+async def make_move(game_id: uuid.UUID, payload: MoveIn, background_tasks: BackgroundTasks, tg: dict = Depends(get_telegram_user), db: AsyncSession = Depends(get_db)):
     uid = tg["id"]
     res = await db.execute(select(Game).where(Game.id == game_id))
     game = res.scalar_one_or_none()
@@ -366,13 +388,14 @@ async def make_move(game_id: uuid.UUID, payload: MoveIn, tg: dict = Depends(get_
     if color != game.turn:
         raise HTTPException(status_code=400, detail="Not your turn")
 
-    # apply elapsed time and check flag
-    flagged, result, reason = await apply_elapsed_time(game)
-    if flagged and result and reason:
-        await finish_game(db, game, result, reason)
-        await db.commit()
-        await db.refresh(game)
-        return MoveOut(ok=False, game=game_to_out(game, uid))
+    # apply elapsed time and check flag (AI games are untimed)
+    if not is_ai_game(game):
+        flagged, result, reason = await apply_elapsed_time(game)
+        if flagged and result and reason:
+            await finish_game(db, game, result, reason)
+            await db.commit()
+            await db.refresh(game)
+            return MoveOut(ok=False, game=game_to_out(game, uid))
 
     # Build UCI
     uci = f"{payload.from_sq}{payload.to_sq}{(payload.promotion or '').lower()}"
@@ -381,13 +404,16 @@ async def make_move(game_id: uuid.UUID, payload: MoveIn, tg: dict = Depends(get_
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    # AI reply if needed
-    await _make_ai_move_if_needed(db, game)
-
     await db.commit()
     await db.refresh(game)
-    await broadcast_game(game)
-    return MoveOut(ok=True, game=game_to_out(game, uid))
+    last_uci = await get_last_move_uci(db, game.id)
+    await broadcast_game(game, last_uci)
+
+    # AI reply in background for snappier UX (client will get WS update)
+    if game.status == "active" and is_ai_game(game):
+        background_tasks.add_task(_make_ai_move_background, game.id)
+
+    return MoveOut(ok=True, game=game_to_out(game, uid, last_uci))
 
 
 @router.post("/games/{game_id}/resign", response_model=GameOut)
@@ -488,7 +514,7 @@ async def heartbeat(game_id: uuid.UUID, tg: dict = Depends(get_telegram_user), d
     elif color == "black":
         game.black_left_at = None
 
-    if game.status == "active":
+    if game.status == "active" and not is_ai_game(game):
         # Apply clock according to policy
         flagged, result, reason = await _tick_by_policy(game)
         if flagged and result and reason:

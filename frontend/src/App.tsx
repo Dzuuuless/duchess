@@ -64,6 +64,75 @@ function parseMoves(pgn: string): string[] {
   return moves;
 }
 
+function findKingSquare(chess: Chess, color: 'w' | 'b'): string | null {
+  const board = chess.board();
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const p = board[r][c];
+      if (p && p.type === 'k' && p.color === color) {
+        const file = 'abcdefgh'[c];
+        const rank = String(8 - r);
+        return `${file}${rank}`;
+      }
+    }
+  }
+  return null;
+}
+
+function ensureAudioCtx(ref: React.MutableRefObject<AudioContext | null>): AudioContext | null {
+  try {
+    const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!Ctx) return null;
+    if (!ref.current) ref.current = new Ctx();
+    const ctx = ref.current;
+    if (!ctx) return null;
+    if (ctx.state === 'suspended') { void ctx.resume().catch(() => {}); }
+    return ctx;
+  } catch {
+    return null;
+  }
+}
+
+function playTone(ref: React.MutableRefObject<AudioContext | null>, freq: number, durationMs = 90, type: OscillatorType = 'sine', volume = 0.04) {
+  const ctx = ensureAudioCtx(ref);
+  if (!ctx) return;
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.value = volume;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    const now = ctx.currentTime;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(volume, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationMs / 1000);
+    osc.start(now);
+    osc.stop(now + durationMs / 1000 + 0.02);
+  } catch {}
+}
+
+function playMoveSound(ref: React.MutableRefObject<AudioContext | null>, capture = false, check = false) {
+  if (check) {
+    playTone(ref, 520, 90, 'triangle', 0.05);
+    setTimeout(() => playTone(ref, 380, 120, 'triangle', 0.05), 70);
+    return;
+  }
+  if (capture) {
+    playTone(ref, 220, 90, 'square', 0.035);
+    setTimeout(() => playTone(ref, 160, 90, 'square', 0.03), 60);
+    return;
+  }
+  playTone(ref, 330, 70, 'sine', 0.035);
+}
+
+function playGameEndSound(ref: React.MutableRefObject<AudioContext | null>) {
+  playTone(ref, 523, 120, 'sine', 0.04);
+  setTimeout(() => playTone(ref, 392, 120, 'sine', 0.04), 120);
+  setTimeout(() => playTone(ref, 330, 180, 'sine', 0.04), 240);
+}
+
 export default function App() {
   const [lang, setLang] = useState<Lang>('ru');
   const d = dict[lang];
@@ -85,10 +154,14 @@ export default function App() {
   const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
   const [legalTargets, setLegalTargets] = useState<string[]>([]);
   const [promoPending, setPromoPending] = useState<{from: string; to: string} | null>(null);
+  const [moveDots, setMoveDots] = useState('.');
 
   const wsRef = useRef<WebSocket | null>(null);
   const pollRef = useRef<number | null>(null);
   const hbRef = useRef<number | null>(null);
+  const prevFenRef = useRef<string | null>(null);
+  const prevStatusRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const queryGameId = useMemo(useQueryGameId, []);
 
@@ -169,6 +242,34 @@ export default function App() {
 
   useEffect(() => { bootstrap(); }, []); // eslint-disable-line
 
+  // Sounds: move/check/capture and game end
+  useEffect(() => {
+    if (!game?.fen) return;
+    const prevFen = prevFenRef.current;
+    const prevStatus = prevStatusRef.current;
+
+    if (prevFen && prevFen !== game.fen) {
+      try {
+        const c = new Chess();
+        c.load(game.fen);
+        // detect capture by comparing piece counts
+        const countPieces = (fen: string) => (fen.split(' ')[0].match(/[pnbrqkPNBRQK]/g) || []).length;
+        const capture = countPieces(game.fen) < countPieces(prevFen);
+        const check = c.inCheck();
+        playMoveSound(audioCtxRef, capture, check);
+      } catch {
+        playMoveSound(audioCtxRef, false, false);
+      }
+    }
+
+    if (prevStatus && prevStatus !== 'finished' && game.status === 'finished') {
+      playGameEndSound(audioCtxRef);
+    }
+
+    prevFenRef.current = game.fen;
+    prevStatusRef.current = game.status;
+  }, [game?.fen, game?.status]);
+
   // WebSocket for active game
   useEffect(() => {
     if (!game?.id || screen !== 'game') return;
@@ -220,12 +321,21 @@ export default function App() {
     return () => { if (hbRef.current) window.clearInterval(hbRef.current); };
   }, [game?.id, screen, user]);
 
-  // Local clock tick for smooth display (server is source of truth)
+  // Animated dots for pending move
   useEffect(() => {
-    if (!game || game.status !== 'active' || !game.last_move_at) return;
+    if (!busy) { setMoveDots('.'); return; }
+    const id = window.setInterval(() => {
+      setMoveDots((prev) => (prev.length >= 3 ? '.' : prev + '.'));
+    }, 350);
+    return () => window.clearInterval(id);
+  }, [busy]);
+
+  // Local clock tick for smooth display (server is source of truth). Disabled for AI games.
+  useEffect(() => {
+    if (!game || game.status !== 'active' || !game.last_move_at || game.mode === 'ai') return;
     const id = window.setInterval(() => {
       setGame((prev: any) => {
-        if (!prev || prev.status !== 'active' || !prev.last_move_at) return prev;
+        if (!prev || prev.status !== 'active' || !prev.last_move_at || prev.mode === 'ai') return prev;
         // We don't know exact server elapsed since last sync; just decrement running side by 1s visually.
         const turn = prev.turn;
         if (turn === 'white') return { ...prev, white_time_ms: Math.max(0, prev.white_time_ms - 1000) };
@@ -233,7 +343,7 @@ export default function App() {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [game?.status, game?.last_move_at, game?.turn]);
+  }, [game?.status, game?.last_move_at, game?.turn, game?.mode]);
 
   const onCreate = async () => {
     setBusy(true); setError(null); setNotice(null);
@@ -281,17 +391,32 @@ export default function App() {
   const doMove = async (from: string, to: string, promotion?: string) => {
     if (!game) return;
     setBusy(true); setError(null);
+    const prevGame = game;
+
+    // Optimistic local move (feel instant)
+    try {
+      const local = new Chess(game.fen);
+      const localMove = local.move({ from: from as any, to: to as any, promotion: (promotion || 'q') as any });
+      if (localMove) {
+        setGame((g: any) => g ? ({ ...g, fen: local.fen(), turn: local.turn() === 'w' ? 'white' : 'black', last_move_uci: from + to + (promotion || '') }) : g);
+      }
+    } catch {}
+
     try {
       const res = await api.move(game.id, { from, to, promotion });
-      setGame(res.game);
+      setGame((prev: any) => ({ ...(prev || {}), ...(res.game || {}) }));
       setSelectedSquare(null);
       setLegalTargets([]);
-      await refreshGames();
+      // don't block UI on refreshing list
+      void refreshGames();
     } catch (e: any) {
+      setGame(prevGame);
       setError(e.message);
       // reload state
       try { const g = await api.getGame(game.id); setGame(g); } catch {}
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const onSquareClick = (square: string) => {
@@ -379,21 +504,48 @@ export default function App() {
   };
 
   const customSquareStyles: Record<string, React.CSSProperties> = {};
+  // highlight last move (prefer server-provided UCI; fallback to local history)
+  const lastUci = (game?.last_move_uci as string | undefined) || undefined;
+  if (lastUci && lastUci.length >= 4) {
+    const from = lastUci.slice(0, 2);
+    const to = lastUci.slice(2, 4);
+    customSquareStyles[from] = { ...(customSquareStyles[from] || {}), backgroundColor: 'rgba(246, 246, 105, 0.45)' };
+    customSquareStyles[to] = { ...(customSquareStyles[to] || {}), backgroundColor: 'rgba(246, 246, 105, 0.45)' };
+  } else {
+    const history = chess.history({ verbose: true }) as any[];
+    const last = history[history.length - 1];
+    if (last) {
+      customSquareStyles[last.from] = { ...(customSquareStyles[last.from] || {}), backgroundColor: 'rgba(246, 246, 105, 0.45)' };
+      customSquareStyles[last.to] = { ...(customSquareStyles[last.to] || {}), backgroundColor: 'rgba(246, 246, 105, 0.45)' };
+    }
+  }
+
+  // selected square + legal targets
   if (selectedSquare) {
-    customSquareStyles[selectedSquare] = { background: 'rgba(255, 255, 0, 0.35)' };
+    customSquareStyles[selectedSquare] = { ...(customSquareStyles[selectedSquare] || {}), backgroundColor: 'rgba(255, 255, 0, 0.35)' };
   }
   for (const sq of legalTargets) {
     const hasPiece = !!chess.get(sq as Square);
-    customSquareStyles[sq] = hasPiece
-      ? { background: 'radial-gradient(circle, rgba(0,0,0,0.18) 62%, transparent 64%)', borderRadius: '0' }
-      : { background: 'radial-gradient(circle, rgba(0,0,0,0.18) 18%, transparent 20%)' };
+    customSquareStyles[sq] = {
+      ...(customSquareStyles[sq] || {}),
+      background: hasPiece
+        ? 'radial-gradient(circle, rgba(0,0,0,0.18) 62%, transparent 64%)'
+        : 'radial-gradient(circle, rgba(0,0,0,0.18) 18%, transparent 20%)',
+      borderRadius: hasPiece ? '0' : undefined,
+    };
   }
-  // highlight last move
-  const history = chess.history({ verbose: true }) as any[];
-  const last = history[history.length - 1];
-  if (last) {
-    customSquareStyles[last.from] = { ...(customSquareStyles[last.from] || {}), backgroundColor: 'rgba(246, 246, 105, 0.35)' };
-    customSquareStyles[last.to] = { ...(customSquareStyles[last.to] || {}), backgroundColor: 'rgba(246, 246, 105, 0.35)' };
+
+  // check highlight (king in red)
+  if (chess.inCheck()) {
+    const turnColor = chess.turn(); // 'w' | 'b' side in check
+    const kingSq = findKingSquare(chess, turnColor);
+    if (kingSq) {
+      customSquareStyles[kingSq] = {
+        ...(customSquareStyles[kingSq] || {}),
+        backgroundColor: 'rgba(235, 87, 87, 0.72)',
+        boxShadow: 'inset 0 0 0 2px rgba(180,40,40,0.55)',
+      };
+    }
   }
 
   const moves = useMemo(() => parseMoves(game?.pgn || ''), [game?.pgn]);
@@ -504,7 +656,7 @@ export default function App() {
           <div className="card board-wrap">
             <div className="board-top">
               <div className="player-name">{topName}</div>
-              <div className={`clock ${topActive ? 'active' : ''} ${topClock < 30000 ? 'low' : ''}`}>{fmtTime(topClock)}</div>
+              {game.mode !== 'ai' && <div className={`clock ${topActive ? 'active' : ''} ${topClock < 30000 ? 'low' : ''}`}>{fmtTime(topClock)}</div>}
             </div>
 
             <div style={{ width: '100%', maxWidth: 560, margin: '0 auto' }}>
@@ -525,11 +677,12 @@ export default function App() {
 
             <div className="board-bottom">
               <div className="player-name">{bottomName}</div>
-              <div className={`clock ${bottomActive ? 'active' : ''} ${bottomClock < 30000 ? 'low' : ''}`}>{fmtTime(bottomClock)}</div>
+              {game.mode !== 'ai' && <div className={`clock ${bottomActive ? 'active' : ''} ${bottomClock < 30000 ? 'low' : ''}`}>{fmtTime(bottomClock)}</div>}
             </div>
 
             <div className="status-line">
               <strong>{statusText(game, lang, myColor)}</strong>
+              {busy && game.status === 'active' && <span> ? {d.makingMove}{moveDots}</span>}
               {game.draw_offer_by && game.status === 'active' && (
                 <span> — {game.draw_offer_by === user?.telegram_id ? (lang === 'ru' ? 'вы предложили ничью' : 'you offered a draw') : d.drawOffered}</span>
               )}
